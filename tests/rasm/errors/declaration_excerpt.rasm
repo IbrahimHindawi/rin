@@ -1,0 +1,4 @@
+v: struct = { a: u8 }  ; one line
+main: proc() -> i32 = {
+    ret
+}

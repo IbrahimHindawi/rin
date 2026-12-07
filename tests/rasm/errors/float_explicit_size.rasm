@@ -1,0 +1,4 @@
+main: proc() -> i32 = {
+    addss xmm0, qword ptr 1.0
+    ret
+}

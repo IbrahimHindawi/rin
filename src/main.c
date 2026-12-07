@@ -1038,6 +1038,7 @@ typedef struct Parser {
     i32 last_error_token; // token index of the most recent parse error
     bool uses_slice_type; // `[]T` was written, so the slice struct is imported
     bool uses_regions;    // a region was declared, entered or named, so memops is imported
+    string8 display_source; // when set, what an error quotes: rin asm parses rewritten text, line for line
 } Parser;
 
 /* Types and statements recurse through their own functions, so the expression
@@ -2119,11 +2120,15 @@ static bool parser_paren_operand_looks_like_type(Parser *p) {
 }
 
 static string8slice parser_source_line(Parser *p, i32 line) {
-    if (!p || !p->source.data || p->source.length == 0 || line <= 0) {
+    if (!p || line <= 0) {
         return string8slice_from_parts((u8 *)"", 0);
     }
-    u8 *at = p->source.data;
-    u8 *end = p->source.data + p->source.length;
+    string8 src = p->display_source.data ? p->display_source : p->source;
+    if (!src.data || src.length == 0) {
+        return string8slice_from_parts((u8 *)"", 0);
+    }
+    u8 *at = src.data;
+    u8 *end = src.data + src.length;
     i32 current = 1;
     while (at < end && current < line) {
         if (*at == '\n') current++;
@@ -2154,6 +2159,16 @@ static void parser_print_context_range(Parser *p, Token *t, i32 range_len) {
     }
     if (range_len <= 0) {
         range_len = 1;
+    }
+    if (p->display_source.data) {
+        /* The quoted line is not the parsed one: point only where they agree. */
+        string8 shown = p->display_source;
+        p->display_source = (string8){0};
+        string8slice parsed = parser_source_line(p, source_line);
+        p->display_source = shown;
+        i32 same = 0;
+        while ((u64)same < line.length && (u64)same < parsed.length && line.data[same] == parsed.data[same]) same++;
+        if (caret_col + range_len - 1 > same) return;
     }
     printf("    ");
     for (i32 i = 1; i < caret_col; i++) {

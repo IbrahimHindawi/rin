@@ -86,6 +86,22 @@ main: proc() -> i32 = {
     addss xmm0, 0.5
     cvttss2si eax, xmm0
     say("bodies[0].pos.z + 0.5 = %d\n", rax)
+
+    ; a float literal takes the width the instruction reads: cvtss2sd an f32,
+    ; cvttsd2si an f64
+    cvtss2sd xmm1, 1.25
+    addsd xmm1, 2.5
+    mulsd xmm1, 4.0
+    cvttsd2si eax, xmm1
+    say("(1.25 + 2.5) * 4 = %d\n", rax)
+    cvttsd2si eax, 7.75
+    say("cvttsd2si 7.75 = %d\n", rax)
+
+    ; immediates at the edge of their operand's size
+    mov eax, 0xFFFFFFFF
+    mov al, -1
+    mov ax, 0xFFFF
+    say("0xFFFFFFFF = %u\n", rax)
     mov eax, color
     say("color = %d\n", rax)
     mov eax, Color.Green

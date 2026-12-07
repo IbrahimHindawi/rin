@@ -87,7 +87,10 @@ lessons import parses identically in both.
 - **Address constants**: `x&` only as the source of `mov r64, ...` or in an
   initialiser.
 - **Sizes**: both operands agree, or one is explicit. Never meaning.
-- **Labels**: defined once per proc; every jump target defined.
+- **Labels**: defined once per proc; every conditional jump and `loop` target
+  defined in the proc (`jmp` and `call` may leave for external code).
+- **Immediates** fit their destination, and **float literals** the width the
+  instruction reads (spec §5).
 - **Names**: no symbol may be a register; a macro name may not be a known
   mnemonic.
 - **Macro expansion** before resolution, so expanded statements are checked

@@ -1,0 +1,4 @@
+main: proc() -> i32 = {
+    add rax, 0x80000000
+    ret
+}

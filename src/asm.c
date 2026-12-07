@@ -884,6 +884,7 @@ static bool asm_parse_declarations(void) {
         Parser parser = {0};
         parser.arena = asm_arena;
         parser.source = text;
+        parser.display_source = string8_from_cstr(asm_arena, f->src);
         parser.tokens = tokens;
         parser.index = 0;
         Program prog = parse_program(&parser);
@@ -1826,6 +1827,8 @@ typedef struct AsmOperand {
     AsmOpKind kind;
     AsmSb text;
     i32 size;      // bytes, 0 when unknown
+    i32 width;     // bytes the instruction reads or writes, an explicit size word included; 0 when unknown
+    i64 imm;       // OP_IMM: the folded value
     AsmSb note;    // a field path, for the comment
 } AsmOperand;
 
@@ -1841,9 +1844,43 @@ static void asm_label_name(AsmSb *out, AsmProc *p, const char *label) {
     sb_printf(out, ".Lrasm_%s_%s", p->name, label);
 }
 
-static bool asm_is_float_mnemonic_f64(const char *m) {
-    size_t n = strlen(m);
-    return n >= 2 && (asm_streq(m + n - 2, "sd") || asm_streq(m + n - 2, "pd"));
+static i64 asm_size_word_bytes(const char *w) {
+    if (asm_streq(w, "byte")) return 1;
+    if (asm_streq(w, "word")) return 2;
+    if (asm_streq(w, "dword")) return 4;
+    if (asm_streq(w, "qword")) return 8;
+    if (asm_streq(w, "tbyte")) return 10;
+    if (asm_streq(w, "xmmword") || asm_streq(w, "oword")) return 16;
+    if (asm_streq(w, "ymmword")) return 32;
+    if (asm_streq(w, "zmmword")) return 64;
+    return 0;
+}
+
+/* The width of the float a literal becomes, from what the instruction reads:
+   4 or 8, or 0 when no single float is what it reads (*why says what is).
+   A conversion reads its source type, written before the '2': cvtss2sd reads
+   an f32. Anything else is named by its last two letters. */
+static i32 asm_float_literal_width(const char *m, const char **why, bool *named) {
+    *named = true;
+    const char *end = m + strlen(m);
+    bool conversion = strncmp(m, "cvt", 3) == 0 || strncmp(m, "vcvt", 4) == 0;
+    const char *two = conversion ? strchr(m, '2') : null;
+    if (two) end = two;
+    if (end - m >= 2) {
+        const char *sfx = end - 2;
+        if (strncmp(sfx, "ss", 2) == 0) return 4;
+        if (strncmp(sfx, "sd", 2) == 0) return 8;
+        if (strncmp(sfx, "ps", 2) == 0 || strncmp(sfx, "pd", 2) == 0) {
+            *why = "it reads a whole vector, and a float literal is one float: put the lanes in a global ([4]f32)";
+            return 0;
+        }
+    }
+    if (two) {
+        *why = "it converts from integers: write the integer, or a register";
+        return 0;
+    }
+    *named = false;
+    return 4;
 }
 
 /* The inside of [ ... ]: registers stay, constants become numbers. */
@@ -1885,6 +1922,11 @@ static bool asm_rewrite_bracket(AsmCtx *c, AsmTok *t, i32 n, AsmSb *out) {
         i = j;
     }
     return true;
+}
+
+static bool asm_is_local_jump_mnemonic(const char *m) {
+    return (m[0] == 'j' && !asm_streq(m, "jmp")) || asm_streq(m, "loop") || asm_streq(m, "loope") ||
+           asm_streq(m, "loopz") || asm_streq(m, "loopne") || asm_streq(m, "loopnz");
 }
 
 static bool asm_operand(AsmCtx *c, AsmTok *t, i32 n, AsmOperand *op) {
@@ -1945,6 +1987,7 @@ static bool asm_operand(AsmCtx *c, AsmTok *t, i32 n, AsmOperand *op) {
         op->kind = OP_MEM;
         const char *sw = explicit_size ? explicit_size : asm_size_word(size);
         if (sw) sb_printf(&op->text, "%s ptr ", sw);
+        op->width = explicit_size ? (i32)asm_size_word_bytes(explicit_size) : size;
         sb_add(&op->text, "[");
         sb_add(&op->text, sb_cstr(&inner));
         if (off) sb_printf(&op->text, " + %lld", (long long)off);
@@ -1972,11 +2015,31 @@ static bool asm_operand(AsmCtx *c, AsmTok *t, i32 n, AsmOperand *op) {
             asm_error_at(c->file, c->line, col, "a float literal is a constant in memory; it takes no arithmetic");
             return false;
         }
-        bool f64 = asm_is_float_mnemonic_f64(c->mnemonic);
+        const char *why = null;
+        bool named = false;
+        i64 width = asm_float_literal_width(c->mnemonic, &why, &named);
+        if (width == 0) {
+            asm_error_at(c->file, c->line, col, "%s takes no float literal: %s", c->mnemonic, why);
+            return false;
+        }
+        if (explicit_size) {
+            i64 said = asm_size_word_bytes(explicit_size);
+            if (said != 4 && said != 8) {
+                asm_error_at(c->file, c->line, col, "a float literal is a dword (f32) or a qword (f64), not a %s", explicit_size);
+                return false;
+            }
+            if (named && said != width) {
+                asm_error_at(c->file, c->line, col, "%s reads a %s, not a %s", c->mnemonic, asm_size_word(width), explicit_size);
+                return false;
+            }
+            width = said;
+        }
+        bool f64 = width == 8;
         char *label = asm_pool_float(fk->text, neg, f64);
         op->kind = OP_MEM;
-        sb_printf(&op->text, "%s ptr [rip + %s]", explicit_size ? explicit_size : (f64 ? "qword" : "dword"), label);
+        sb_printf(&op->text, "%s ptr [rip + %s]", f64 ? "qword" : "dword", label);
         op->size = f64 ? 8 : 4;
+        op->width = op->size;
         return true;
     }
 
@@ -1987,6 +2050,7 @@ static bool asm_operand(AsmCtx *c, AsmTok *t, i32 n, AsmOperand *op) {
             op->kind = OP_REG;
             sb_add(&op->text, k->text);
             op->size = rs;
+            op->width = cls == ASMREG_GP ? rs : 0;
             return true;
         }
         /* x87 st(n) */
@@ -2035,6 +2099,7 @@ static bool asm_operand(AsmCtx *c, AsmTok *t, i32 n, AsmOperand *op) {
             if (off) sb_printf(&op->text, " + %lld", (long long)off);
             sb_add(&op->text, "]");
             op->size = (sa.ok && !explicit_size) ? (i32)sa.size : 0;
+            op->width = explicit_size ? (i32)asm_size_word_bytes(explicit_size) : op->size;
             if (sa.ok && op->note.n && strchr(sb_cstr(&op->note), '.') == null && strchr(sb_cstr(&op->note), '[') == null) {
                 op->note.n = 0;
                 if (op->note.d) op->note.d[0] = 0;
@@ -2062,8 +2127,16 @@ static bool asm_operand(AsmCtx *c, AsmTok *t, i32 n, AsmOperand *op) {
     i64 v = 0;
     if (!explicit_size && asm_eval_toks(t + i, n - i, &v, c->file, c->line)) {
         op->kind = OP_IMM;
+        op->imm = v;
         sb_printf(&op->text, "%lld", (long long)v);
         return true;
+    }
+
+    /* A conditional jump or a loop reaches only this proc's labels, so an
+       unknown name there is a misspelt label, not an external symbol. */
+    if (k->kind == AT_IDENT && i + 1 == n && asm_is_local_jump_mnemonic(c->mnemonic)) {
+        asm_error_at(c->file, c->line, col, "label %s is not defined in %s", k->text, c->proc->name);
+        return false;
     }
 
     /* a lone unknown name: an external code symbol, such as a Windows API */
@@ -2153,6 +2226,40 @@ static void asm_emit_instruction(AsmCtx *c, AsmStmt *s, AsmSb *out) {
         asm_error_at(s->file, s->line, t[0].col,
                      "%s: the operands are %d and %d bytes (%s, %s); use a register of the same size, or movzx/movsxd",
                      m, ops[0].size, ops[1].size, sb_cstr(&ops[0].text), sb_cstr(&ops[1].text));
+    }
+    /* An immediate that does not fit is truncated by the assembler without a
+       word (mov eax, 0x100000000 assembles as mov eax, 0), so say so here.
+       Integer instructions take an immediate of the destination's size, a
+       64-bit one sign-extended from 32 bits except in mov r64; shifts and
+       the instructions with three or more operands take one byte. */
+    if (nops >= 2 && ops[nops - 1].kind == OP_IMM) {
+        i64 v = ops[nops - 1].imm;
+        i64 lo = 0, hi = 0;
+        bool check = false;
+        i32 w = ops[0].width;
+        bool alu = asm_streq(m, "mov") || asm_streq(m, "add") || asm_streq(m, "sub") || asm_streq(m, "cmp") ||
+                   asm_streq(m, "and") || asm_streq(m, "or") || asm_streq(m, "xor") || asm_streq(m, "test") ||
+                   asm_streq(m, "adc") || asm_streq(m, "sbb");
+        bool shift = asm_streq(m, "shl") || asm_streq(m, "shr") || asm_streq(m, "sal") || asm_streq(m, "sar") ||
+                     asm_streq(m, "rol") || asm_streq(m, "ror") || asm_streq(m, "rcl") || asm_streq(m, "rcr");
+        if (nops == 2 && alu && (ops[0].kind == OP_REG || ops[0].kind == OP_MEM) && w) {
+            check = true;
+            if (w == 1) { lo = -128; hi = 255; }
+            else if (w == 2) { lo = -32768; hi = 65535; }
+            else if (w == 4) { lo = -2147483648LL; hi = 4294967295LL; }
+            else if (w == 8 && asm_streq(m, "mov") && ops[0].kind == OP_REG) check = false;
+            else if (w == 8) { lo = -2147483648LL; hi = 2147483647LL; }
+            else check = false;
+        } else if ((nops == 2 && shift) || (nops >= 3 && !asm_streq(m, "imul"))) {
+            check = true;
+            lo = -128;
+            hi = 255;
+        }
+        if (check && (v < lo || v > hi)) {
+            asm_error_at(s->file, s->line, t[0].col, "%s: %lld does not fit the immediate (%lld to %lld)%s", m,
+                         (long long)v, (long long)lo, (long long)hi,
+                         w == 8 && alu ? "; a 64-bit immediate goes through mov r64 first" : "");
+        }
     }
     /* lea computes an address; the operand's size means nothing to it. */
     if (asm_streq(m, "lea") && nops == 2 && ops[1].kind == OP_MEM) {
