@@ -344,7 +344,7 @@ numbers and sizes.
 | `[reg + ...]` | memory through registers | itself; size from the other operand or an explicit `T ptr` |
 | `[reg].T.f`, `[reg].T.f[i]` | a field through a pointer in a register | `S ptr [reg + off]`, comment `# T.f[i]` |
 | `T ptr <mem>` | explicit size | itself |
-| `1.0` | a pooled `f32` in `.rdata`, so a **memory** operand | `dword ptr [rip + .Lk_f32_1]` |
+| `1.0` | a pooled float in `.rdata`, so a **memory** operand, as wide as the instruction reads: `f64` for `...sd`, `f32` for `...ss` and anything else; a conversion reads its source, so `cvtss2sd` takes an `f32`. Not in a packed (`...ps`, `...pd`) or integer-source (`cvtsi2sd`) instruction, where one float is not what is read: a `check` error | `dword ptr [rip + .Lk_f32_1]` |
 | `"text"` | the address of a pooled zero-terminated string, a constant like `x&` | `movabs r64, offset .Lk_str_3` |
 
 `name[reg]` is an error: an indexed global cannot be RIP-relative and would
@@ -353,6 +353,16 @@ name` and index `[rsi + rcx*4]`.
 
 `mov eax, 1.0` is legal and is a load from the pool, not an immediate; the
 bits as an immediate are written as bits, `mov eax, 0x3F800000`.
+
+An integer immediate must fit where it goes, or the assembler would cut it
+short without a word (`mov eax, 0x100000000` assembles as `mov eax, 0`): in
+`mov`, `add`, `sub`, `cmp`, `and`, `or`, `xor`, `test`, `adc` and `sbb`, the
+destination's size, signed or unsigned, and a 64-bit destination takes a
+signed 32-bit value except in `mov r64`; a shift's count and the last operand
+of an instruction with three or more (`shufps`, `pinsrd`) take a byte. A
+conditional jump or `loop` reaches only labels of its own proc, so an unknown
+name there is a misspelt label; `jmp` and `call` to an unknown name are
+external code, such as a Windows API.
 
 ## 6. Constant pool
 

@@ -1,0 +1,6 @@
+main: proc() -> i32 = {
+    test eax, eax
+    jz lable_typo
+  label_typo:
+    ret
+}

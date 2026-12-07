@@ -1,0 +1,4 @@
+main: proc() -> i32 = {
+    shufps xmm0, xmm1, 0x1FF
+    ret
+}

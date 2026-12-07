@@ -1,0 +1,4 @@
+main: proc() -> i32 = {
+    mov al, 300
+    ret
+}

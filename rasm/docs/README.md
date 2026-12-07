@@ -59,8 +59,10 @@ rin-to-rasm backend.
 | `examples/includes/calls.rasm` | the Win64 convention as 21 plain macros |
 | `examples/includes/math.rasm` | SSE: `v3load`/`v3store`, `m4_mul` unrolled by macro, `m4_rotate` with no locals, `sinf` using the shadow space; `// INTERESTING:` comments mark what the style teaches |
 
-None of them assembles yet: they import a complete binding (`d3d11.rin`) and
-helpers (`print`, `filesystem`, `learn/window`, ...) that do not exist.
+`examples/0.proto` and `2.1.hello_triangle` build and run; how is in
+[../examples/README.md](../examples/README.md). `5.1.transformations` is a
+draft kept for `math.rasm` and does not build: it imports `learn/window` and
+friends, which live in rasm-dx11, where the finished lesson is.
 
 ## Related repositories
 

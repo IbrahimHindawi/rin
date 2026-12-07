@@ -1,0 +1,4 @@
+main: proc() -> i32 = {
+    cvtsi2sd xmm0, 1.5
+    ret
+}
